@@ -1,0 +1,248 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Field;
+use App\Models\Booking;
+use App\Models\Equipment;
+use Illuminate\Http\Request;
+use Carbon\Carbon;
+
+class BookingController extends Controller
+{
+    public function index()
+    {
+        $fields = Field::all();
+        $equipment = Equipment::where('stock', '>', 0)->get();
+        return view('booking.index', compact('fields', 'equipment'));
+    }
+
+    public function schedule(Request $request)
+    {
+        $fields = Field::all();
+        $selectedFieldId = $request->get('field_id', $fields->first()?->id);
+        $month = $request->get('month', date('Y-m'));
+
+        $startOfMonth = Carbon::parse($month . '-01')->startOfMonth();
+        $endOfMonth = (clone $startOfMonth)->endOfMonth();
+
+        $bookings = Booking::where('field_id', $selectedFieldId)
+            ->where('start_time', '>=', $startOfMonth)
+            ->where('end_time', '<=', $endOfMonth->copy()->addDay())
+            ->get();
+
+        // Build schedule data: for each day, for hours 6-22, check if booked
+        $scheduleData = [];
+        $currentDay = $startOfMonth->copy();
+        while ($currentDay <= $endOfMonth) {
+            $dayKey = $currentDay->format('Y-m-d');
+            $scheduleData[$dayKey] = [];
+            for ($h = 6; $h <= 22; $h++) {
+                $slotStart = Carbon::parse($dayKey . ' ' . $h . ':00:00');
+                $slotEnd = (clone $slotStart)->addHour();
+                $isBooked = $bookings->first(function ($b) use ($slotStart, $slotEnd) {
+                    return $b->start_time < $slotEnd && $b->end_time > $slotStart;
+                });
+                $scheduleData[$dayKey][$h] = $isBooked ? true : false;
+            }
+            $currentDay->addDay();
+        }
+
+        $prevMonth = $startOfMonth->copy()->subMonth()->format('Y-m');
+        $nextMonth = $startOfMonth->copy()->addMonth()->format('Y-m');
+        $monthLabel = $startOfMonth->translatedFormat('F Y');
+
+        return view('booking.schedule', compact(
+            'fields', 'selectedFieldId', 'month', 'scheduleData',
+            'prevMonth', 'nextMonth', 'monthLabel'
+        ));
+    }
+
+    public function priceList()
+    {
+        $fields = Field::all();
+        $equipment = Equipment::where('stock', '>', 0)->get();
+        return view('booking.pricelist', compact('fields', 'equipment'));
+    }
+
+    public function store(Request $request)
+    {
+        $request->validate([
+            'field_id'       => 'required|exists:fields,id',
+            'date'           => 'required|date|after_or_equal:today',
+            'start_hour'     => 'required|integer|min:6|max:22',
+            'duration'       => 'required|integer|min:1|max:3',
+            'payment_method' => 'required|in:online,wallet',
+            'equipment'      => 'nullable|array',
+            'equipment.*.id' => 'exists:equipment,id',
+            'equipment.*.qty'=> 'integer|min:0',
+        ]);
+
+        $user = auth()->user();
+
+        // Limitasi booking aktif
+        $activeCount = $user->activeBookingsCount();
+        if ($activeCount >= 2) {
+            return back()->withInput()->with('error', 'Kamu memiliki ' . $activeCount . ' booking aktif. Selesaikan atau tunggu kedaluwarsa sebelum booking lagi.');
+        }
+
+        $field     = Field::find($request->field_id);
+        $startHour = (int) $request->start_hour;
+        $duration  = (int) $request->duration;
+        $startTime = Carbon::parse($request->date . ' ' . str_pad($startHour, 2, '0', STR_PAD_LEFT) . ':00:00');
+        $endTime   = (clone $startTime)->addHours($duration);
+
+        // Overlap check (skip expired)
+        $conflict = Booking::where('field_id', $request->field_id)
+            ->where('start_time', '<', $endTime)
+            ->where('end_time', '>', $startTime)
+            ->where(function ($q) {
+                $q->where('payment_status', 'paid')
+                  ->orWhere(function ($q2) {
+                      $q2->where('payment_status', '!=', 'paid')
+                         ->where(function ($q3) {
+                             $q3->whereNull('expires_at')
+                                ->orWhere('expires_at', '>', now());
+                         });
+                  });
+            })
+            ->exists();
+
+        if ($conflict) {
+            return back()->withInput()->with('error', 'Jadwal sudah terisi! Silakan pilih waktu lain.');
+        }
+
+        $basePrice = $field->price_per_hour * $duration;
+        $totalEquipmentPrice = 0;
+        $selectedEquipment   = [];
+
+        if ($request->has('equipment')) {
+            foreach ($request->equipment as $eqId => $eqData) {
+                if (isset($eqData['qty']) && $eqData['qty'] > 0) {
+                    $item = Equipment::find($eqId);
+                    if ($item && $item->stock >= $eqData['qty']) {
+                        $subtotal = $item->price_per_unit * $eqData['qty'];
+                        $totalEquipmentPrice += $subtotal;
+                        $selectedEquipment[$eqId] = ['quantity' => $eqData['qty'], 'subtotal' => $subtotal];
+                        $item->decrement('stock', $eqData['qty']);
+                    }
+                }
+            }
+        }
+
+        $totalPrice    = $basePrice + $totalEquipmentPrice;
+        $paymentMethod = $request->payment_method;
+        $expiresMinutes = (int) env('BOOKING_EXPIRES_MINUTES', 10);
+        $paymentCode   = 'CS' . strtoupper(substr(md5(uniqid()), 0, 8));
+
+        // Wallet: langsung potong saldo
+        if ($paymentMethod === 'wallet') {
+            if ((float) $user->balance < $totalPrice) {
+                return back()->withInput()->with('error', 'Saldo e-wallet tidak cukup. Saldo Anda: Rp ' . number_format($user->balance, 0, ',', '.'));
+            }
+
+            $booking = Booking::create([
+                'user_id' => $user->id, 'field_id' => $request->field_id,
+                'start_time' => $startTime, 'end_time' => $endTime,
+                'total_price' => $totalPrice, 'status' => 'confirmed',
+                'payment_method' => 'wallet', 'payment_status' => 'paid',
+                'expires_at' => null, 'payment_code' => $paymentCode,
+            ]);
+            if (!empty($selectedEquipment)) $booking->equipment()->attach($selectedEquipment);
+            $user->payFromBalance($totalPrice, $booking);
+
+            return redirect()->route('booking.confirmation', $booking->id);
+        }
+
+        // Online (Midtrans): buat booking pending, redirect ke payment
+        $booking = Booking::create([
+            'user_id' => $user->id, 'field_id' => $request->field_id,
+            'start_time' => $startTime, 'end_time' => $endTime,
+            'total_price' => $totalPrice, 'status' => 'confirmed',
+            'payment_method' => 'online', 'payment_status' => 'pending',
+            'expires_at' => now()->addMinutes($expiresMinutes),
+            'payment_code' => $paymentCode,
+        ]);
+        if (!empty($selectedEquipment)) $booking->equipment()->attach($selectedEquipment);
+
+        return redirect()->route('booking.pay', $booking->id);
+    }
+
+    public function confirmation(Booking $booking)
+    {
+        if ($booking->user_id !== auth()->id()) {
+            abort(403);
+        }
+
+        $booking->load('field', 'equipment');
+        return view('booking.confirmation', compact('booking'));
+    }
+
+    public function history()
+    {
+        $bookings = Booking::with('field', 'equipment')
+            ->where('user_id', auth()->id())
+            ->orderBy('created_at', 'desc')
+            ->get();
+
+        return view('booking.history', compact('bookings'));
+    }
+
+    public function detail(Booking $booking)
+    {
+        if ($booking->user_id !== auth()->id()) {
+            abort(403);
+        }
+
+        $booking->load('field', 'user', 'equipment');
+        return view('booking.detail', compact('booking'));
+    }
+
+    public function reports()
+    {
+        $bookings = Booking::with('user', 'field', 'equipment')->orderBy('created_at', 'desc')->get();
+        $totalRevenue = $bookings->where('payment_status', 'paid')->sum('total_price');
+        $totalBookings = $bookings->count();
+
+        // Monthly Income
+        $monthlyIncome = Booking::where('payment_status', 'paid')
+            ->selectRaw('strftime("%Y-%m", created_at) as month, SUM(total_price) as income')
+            ->groupBy('month')
+            ->orderBy('month', 'desc')
+            ->get();
+
+        // Current month revenue
+        $currentMonthRevenue = Booking::where('payment_status', 'paid')
+            ->whereRaw('strftime("%Y-%m", created_at) = ?', [date('Y-m')])
+            ->sum('total_price');
+
+        // Pending count
+        $pendingCount = Booking::where('payment_status', '!=', 'paid')->count();
+
+        return view('admin.reports', compact('bookings', 'totalRevenue', 'totalBookings', 'monthlyIncome', 'currentMonthRevenue', 'pendingCount'));
+    }
+
+    public function markPaid(Booking $booking)
+    {
+        $booking->update([
+            'payment_status' => 'paid',
+            'status' => 'completed',
+        ]);
+
+        return redirect()->route('admin.reports')->with('success', 'Pembayaran untuk booking #BKG-' . str_pad($booking->id, 4, '0', STR_PAD_LEFT) . ' berhasil dikonfirmasi!');
+    }
+
+    public function monthlyDetail($month)
+    {
+        $bookings = Booking::with('user', 'field', 'equipment')
+            ->where('payment_status', 'paid')
+            ->whereRaw('strftime("%Y-%m", created_at) = ?', [$month])
+            ->orderBy('created_at', 'desc')
+            ->get();
+
+        $totalIncome = $bookings->sum('total_price');
+        $monthLabel = Carbon::parse($month . '-01')->translatedFormat('F Y');
+
+        return view('admin.reports-monthly', compact('bookings', 'totalIncome', 'month', 'monthLabel'));
+    }
+}
