@@ -14,9 +14,13 @@ class AuthenticatedSessionController extends Controller
     /**
      * Display the login view.
      */
-    public function create(): View
+    public function create(Request $request): View
     {
-        return view('auth.login');
+        $num1 = rand(1, 9);
+        $num2 = rand(1, 9);
+        $request->session()->put('captcha_sum', $num1 + $num2);
+
+        return view('auth.login', compact('num1', 'num2'));
     }
 
     /**

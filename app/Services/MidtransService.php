@@ -5,8 +5,9 @@ namespace App\Services;
 use Midtrans\Config;
 use Midtrans\Snap;
 use Midtrans\Notification;
+use Illuminate\Support\Facades\Log;
 use App\Models\Booking;
-use Carbon\Carbon;
+use App\Models\TopupRequest;
 
 class MidtransService
 {
@@ -19,120 +20,134 @@ class MidtransService
         Config::$is3ds        = true;
     }
 
-    /**
-     * Buat Snap Token untuk booking.
-     */
-    public function createSnapToken(Booking $booking): array
+    public function createSnapToken($orderId, $grossAmount, $customerDetails, $itemDetails = [])
     {
-        $booking->load('user', 'field');
-
-        $orderId = 'CS-' . $booking->id . '-' . time();
-
         $params = [
             'transaction_details' => [
                 'order_id'     => $orderId,
-                'gross_amount' => (int) $booking->total_price,
+                'gross_amount' => $grossAmount,
             ],
-            'customer_details' => [
-                'first_name' => $booking->user->name,
-                'email'      => $booking->user->email,
-                'phone'      => $booking->user->phone ?? '08000000000',
-            ],
-            'item_details' => [
-                [
-                    'id'       => 'field-' . $booking->field_id,
-                    'price'    => (int) $booking->total_price,
-                    'quantity' => 1,
-                    'name'     => 'Sewa Lapangan ' . $booking->field->name . ' - ' . $booking->start_time->format('d/m/Y H:i'),
-                ],
-            ],
-            'expiry' => [
-                'unit'     => 'minutes',
-                'duration' => (int) env('BOOKING_EXPIRES_MINUTES', 15),
-            ],
-            'enabled_payments' => [
-                'qris', 'gopay', 'shopeepay', 'dana',
-                'bca_va', 'bni_va', 'bri_va', 'permata_va',
-                'other_va', 'indomaret', 'alfamart',
+            'customer_details' => $customerDetails,
+            'custom_expiry' => [
+                'start_time' => date("Y-m-d H:i:s O", time()),
+                'unit'       => 'minute',
+                'duration'   => 60,
             ],
         ];
 
-        $snapToken   = Snap::getSnapToken($params);
-        $redirectUrl = Snap::createTransaction($params)->redirect_url ?? null;
+        if (!empty($itemDetails)) {
+            $params['item_details'] = $itemDetails;
+        }
 
-        // Simpan ke booking
-        $booking->update([
-            'midtrans_order_id'    => $orderId,
-            'midtrans_token'       => $snapToken,
-            'midtrans_redirect_url'=> $redirectUrl,
-            'expires_at'           => Carbon::now()->addMinutes((int) env('BOOKING_EXPIRES_MINUTES', 15)),
-        ]);
+        try {
+            return Snap::getSnapToken($params);
+        } catch (\Exception $e) {
+            Log::error('Midtrans createSnapToken error: ' . $e->getMessage());
+            return null;
+        }
+    }
 
-        return [
-            'snap_token'   => $snapToken,
-            'redirect_url' => $redirectUrl,
-            'order_id'     => $orderId,
-        ];
+    public function handleWebhook($json)
+    {
+        try {
+            $notif = new Notification();
+
+            $transactionStatus = $notif->transaction_status;
+            $fraudStatus       = $notif->fraud_status ?? null;
+            $orderId           = $notif->order_id;
+
+            Log::info("Midtrans Webhook: order_id=$orderId status=$transactionStatus");
+
+            $isPaid = ($transactionStatus === 'settlement')
+                   || ($transactionStatus === 'capture' && $fraudStatus === 'accept');
+
+            if (! $isPaid) {
+                return true;
+            }
+
+            // ── Booking payment ───────────────────────────────────────────
+            if (str_starts_with($orderId, 'BKG-')) {
+                $booking = Booking::where('midtrans_order_id', $orderId)->first();
+                if ($booking && $booking->payment_status === 'pending') {
+                    $booking->update([
+                        'payment_status' => 'paid',
+                        'status'         => 'confirmed',
+                    ]);
+                    Log::info("Booking #{$booking->id} marked PAID via webhook.");
+                }
+
+            // ── Topup payment ─────────────────────────────────────────────
+            } elseif (str_starts_with($orderId, 'TPX-')) {
+                $topup = TopupRequest::where('midtrans_order_id', $orderId)->first();
+                if ($topup && $topup->status === 'pending') {
+                    $this->approveTopup($topup);
+                }
+            }
+
+            return true;
+        } catch (\Exception $e) {
+            Log::error('Midtrans webhook error: ' . $e->getMessage());
+            return false;
+        }
+    }
+
+    public function syncBookingStatus(Booking $booking)
+    {
+        if ($booking->payment_status !== 'pending' || ! $booking->midtrans_order_id) {
+            return;
+        }
+
+        try {
+            $status = \Midtrans\Transaction::status($booking->midtrans_order_id);
+            if ($status && in_array($status->transaction_status, ['capture', 'settlement'])) {
+                $booking->update(['payment_status' => 'paid', 'status' => 'confirmed']);
+            }
+        } catch (\Exception $e) {
+            Log::error('Midtrans syncBookingStatus error: ' . $e->getMessage());
+        }
+    }
+
+    public function syncTopupStatus(TopupRequest $topup)
+    {
+        if ($topup->status !== 'pending' || ! $topup->midtrans_order_id) {
+            return;
+        }
+
+        try {
+            $status = \Midtrans\Transaction::status($topup->midtrans_order_id);
+            if ($status && in_array($status->transaction_status, ['capture', 'settlement'])) {
+                $this->approveTopup($topup);
+            }
+        } catch (\Exception $e) {
+            Log::error('Midtrans syncTopupStatus error: ' . $e->getMessage());
+        }
     }
 
     /**
-     * Handle webhook/notification dari Midtrans.
+     * Approve sebuah TopupRequest:
+     * - tambah saldo user (sekaligus catat WalletTransaction)
+     * - update status topup_request menjadi 'approved'
      */
-    public function handleNotification(): array
+    private function approveTopup(TopupRequest $topup): void
     {
-        $notif         = new Notification();
-        $orderId       = $notif->order_id;
-        $transStatus   = $notif->transaction_status;
-        $fraudStatus   = $notif->fraud_status;
-        $paymentType   = $notif->payment_type;
-
-        // Cari booking berdasarkan midtrans_order_id
-        $booking = Booking::where('midtrans_order_id', $orderId)->first();
-
-        if (!$booking) {
-            return ['status' => 'error', 'message' => 'Booking not found'];
+        // Reload fresh untuk pastikan status masih pending
+        $topup->refresh();
+        if ($topup->status !== 'pending') {
+            return;
         }
 
-        // Tentukan status
-        if ($transStatus === 'capture') {
-            if ($fraudStatus === 'challenge') {
-                $booking->update(['payment_status' => 'pending']);
-            } elseif ($fraudStatus === 'accept') {
-                $this->markPaid($booking, $paymentType);
-            }
-        } elseif ($transStatus === 'settlement') {
-            $this->markPaid($booking, $paymentType);
-        } elseif (in_array($transStatus, ['cancel', 'deny', 'expire'])) {
-            $this->markExpired($booking);
-        } elseif ($transStatus === 'pending') {
-            $booking->update(['payment_status' => 'pending']);
-        }
+        // Tambah saldo & catat riwayat wallet
+        $topup->user->topUp(
+            (float) $topup->amount,
+            'Top Up Saldo via Midtrans — Ref #' . $topup->midtrans_order_id
+        );
 
-        return ['status' => 'ok', 'booking_id' => $booking->id, 'transaction_status' => $transStatus];
-    }
-
-    private function markPaid(Booking $booking, string $paymentType): void
-    {
-        $booking->update([
-            'payment_status' => 'paid',
-            'status'         => 'confirmed',
-            'payment_method' => $paymentType,
-            'expires_at'     => null,
+        $topup->update([
+            'status'       => 'approved',
+            'admin_note'   => 'Dibayar otomatis via Midtrans',
+            'processed_at' => now(),
         ]);
-    }
 
-    private function markExpired(Booking $booking): void
-    {
-        if ($booking->payment_status === 'paid') return;
-
-        // Kembalikan stok equipment
-        foreach ($booking->equipment as $eq) {
-            $eq->increment('stock', $eq->pivot->quantity);
-        }
-
-        $booking->update([
-            'status'         => 'cancelled',
-            'payment_status' => 'expired',
-        ]);
+        Log::info("TopupRequest #{$topup->id} approved. Amount: {$topup->amount}");
     }
 }

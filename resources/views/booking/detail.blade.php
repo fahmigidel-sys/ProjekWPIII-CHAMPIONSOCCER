@@ -12,7 +12,7 @@
 
                 {{-- Header --}}
                 <div style="text-align: center; padding-bottom: 1.5rem; border-bottom: 1px dashed rgba(0,0,0,0.06); margin-bottom: 1.5rem;">
-                    <div style="font-weight: 900; font-size: 1.3rem; font-style: italic; letter-spacing: -1px; margin-bottom: 0.25rem;">CHAMPION<span style="color: #10b981;">SOCCER</span></div>
+                    <div style="font-weight: 900; font-size: 1.3rem; font-style: italic; letter-spacing: -1px; margin-bottom: 0.25rem;">SICHAMP</div>
                     <div style="font-size: 0.75rem; color: #64748b;">Bukti Pemesanan Lapangan</div>
                 </div>
 
@@ -60,7 +60,12 @@
                     </div>
                     <div>
                         <div style="font-size: 0.65rem; font-weight: 600; color: #475569; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 0.2rem;">Metode Pembayaran</div>
-                        <div style="font-weight: 700; color: #0f172a; font-size: 0.95rem;">{{ $booking->payment_method === 'transfer' ? 'Transfer Bank' : 'Bayar di Tempat' }}</div>
+                        <div style="font-weight: 700; color: #0f172a; font-size: 0.95rem;">
+                            @if($booking->payment_method === 'online') Midtrans Online
+                            @elseif($booking->payment_method === 'wallet') E-Wallet Saldo
+                            @else {{ ucfirst($booking->payment_method) }}
+                            @endif
+                        </div>
                     </div>
                     <div>
                         <div style="font-size: 0.65rem; font-weight: 600; color: #475569; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 0.2rem;">Total Bayar</div>
@@ -88,7 +93,7 @@
                     <div style="text-align: center; padding-top: 1.5rem;">
                         <div style="font-size: 0.7rem; font-weight: 600; color: #64748b; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 1rem;">Tunjukkan QR Code ini di lapangan</div>
                         <div style="display: inline-block; padding: 1rem; background: #fff; border-radius: 16px;">
-                            <img src="https://api.qrserver.com/v1/create-qr-code/?size=200x200&data={{ urlencode('CHAMPION-SOCCER|BKG-' . str_pad($booking->id, 4, '0', STR_PAD_LEFT) . '|' . $booking->user->name . '|' . $booking->field->name . '|' . $booking->start_time->format('d-M-Y H:i') . '|PAID') }}" 
+                            <img src="https://api.qrserver.com/v1/create-qr-code/?size=200x200&data={{ urlencode('SICHAMP|BKG-' . str_pad($booking->id, 4, '0', STR_PAD_LEFT) . '|' . $booking->user->name . '|' . $booking->field->name . '|' . $booking->start_time->format('d-M-Y H:i') . '|PAID') }}" 
                                  alt="QR Code Booking" 
                                  style="width: 200px; height: 200px; display: block;">
                         </div>
@@ -102,10 +107,70 @@
                     </div>
                 @endif
 
+                {{-- Tombol Batalkan Booking --}}
+                @if($booking->payment_status === 'paid' && $booking->status !== 'cancelled')
+                    @php
+                        $daysLeft = now()->startOfDay()->diffInDays(\Carbon\Carbon::parse($booking->start_time)->startOfDay(), false);
+                        $canCancel = $daysLeft >= 3;
+                    @endphp
+                    <div style="margin-top: 1.5rem; padding-top: 1.5rem; border-top: 1px dashed rgba(0,0,0,0.06);">
+                        @if($canCancel)
+                            <div style="background: rgba(239,68,68,0.03); border: 1px solid rgba(239,68,68,0.1); border-radius: 12px; padding: 1rem; margin-bottom: 0.75rem;">
+                                <div style="font-size: 0.78rem; color: #64748b; line-height: 1.6;">
+                                    ℹ️ Pembatalan tersedia hingga <strong style="color: #dc2626;">{{ \Carbon\Carbon::parse($booking->start_time)->subDays(3)->format('d M Y') }}</strong>.
+                                    Refund <strong style="color: #059669;">Rp {{ number_format($booking->total_price, 0, ',', '.') }}</strong> akan masuk ke E-Wallet Anda otomatis.
+                                </div>
+                            </div>
+                            <button onclick="document.getElementById('cancel-modal').style.display='flex'"
+                                style="width: 100%; padding: 0.8rem; background: transparent; border: 1.5px solid rgba(239,68,68,0.3); border-radius: 12px; color: #dc2626; font-family: 'Inter', sans-serif; font-weight: 700; font-size: 0.85rem; cursor: pointer; transition: all .25s;" onmouseover="this.style.background='rgba(239,68,68,0.05)'" onmouseout="this.style.background='transparent'">
+                                🚫 Batalkan Booking
+                            </button>
+                        @else
+                            <div style="background: rgba(239,68,68,0.04); border: 1px solid rgba(239,68,68,0.1); border-radius: 12px; padding: 1rem; text-align: center;">
+                                <div style="font-size: 0.78rem; color: #94a3b8;">⚠️ Pembatalan tidak tersedia — kurang dari 3 hari sebelum tanggal main (sisa {{ max(0, $daysLeft) }} hari).</div>
+                            </div>
+                        @endif
+                    </div>
+
+                    {{-- Modal Konfirmasi --}}
+                    <div id="cancel-modal" style="display: none; position: fixed; inset: 0; z-index: 999; align-items: center; justify-content: center; background: rgba(0,0,0,0.4); backdrop-filter: blur(6px);">
+                        <div style="background: #fff; border-radius: 20px; padding: 2rem; max-width: 400px; width: 90%; box-shadow: 0 20px 60px rgba(0,0,0,0.15); animation: fadeUp .3s ease;">
+                            <div style="text-align: center; margin-bottom: 1.25rem;">
+                                <div style="font-size: 2.5rem; margin-bottom: 0.5rem;">⚠️</div>
+                                <h3 style="font-weight: 800; color: #0f172a; font-size: 1.1rem; margin-bottom: 0.4rem;">Yakin Batalkan Booking?</h3>
+                                <p style="font-size: 0.85rem; color: #64748b; line-height: 1.6;">
+                                    Booking <strong>#BKG-{{ str_pad($booking->id, 4, '0', STR_PAD_LEFT) }}</strong> akan dibatalkan dan
+                                    <strong style="color: #059669;">Rp {{ number_format($booking->total_price, 0, ',', '.') }}</strong>
+                                    dikembalikan ke E-Wallet Anda.
+                                </p>
+                            </div>
+                            <div style="display: flex; gap: 0.75rem;">
+                                <button onclick="document.getElementById('cancel-modal').style.display='none'"
+                                    style="flex: 1; padding: 0.75rem; background: #f1f5f9; border: none; border-radius: 12px; font-family: 'Inter', sans-serif; font-weight: 600; color: #64748b; cursor: pointer; transition: .2s;" onmouseover="this.style.background='#e2e8f0'" onmouseout="this.style.background='#f1f5f9'">
+                                    Batal
+                                </button>
+                                <form action="{{ route('booking.cancel') }}" method="POST" style="flex: 1;">
+                                    @csrf
+                                    <input type="hidden" name="booking_id" value="{{ $booking->id }}">
+                                    <button type="submit" style="width: 100%; padding: 0.75rem; background: linear-gradient(135deg,#ef4444,#dc2626); border: none; border-radius: 12px; font-family: 'Inter', sans-serif; font-weight: 700; color: #fff; cursor: pointer; transition: .2s; box-shadow: 0 2px 10px rgba(220,38,38,.2);" onmouseover="this.style.transform='translateY(-1px)'" onmouseout="this.style.transform='none'">
+                                        Ya, Batalkan
+                                    </button>
+                                </form>
+                            </div>
+                        </div>
+                    </div>
+                @elseif($booking->status === 'cancelled')
+                    <div style="margin-top: 1.5rem; padding-top: 1.5rem; border-top: 1px dashed rgba(0,0,0,0.06); text-align: center;">
+                        <div style="display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.6rem 1.25rem; background: rgba(239,68,68,0.06); border: 1px solid rgba(239,68,68,0.15); border-radius: 50px;">
+                            <span style="font-weight: 700; color: #dc2626; font-size: 0.85rem;">🚫 Booking Dibatalkan — Refund ke E-Wallet</span>
+                        </div>
+                    </div>
+                @endif
+
                 {{-- Footer --}}
                 <div style="text-align: center; padding-top: 1.5rem; margin-top: 1.5rem; border-top: 1px dashed rgba(0,0,0,0.06);">
                     <div style="font-size: 0.7rem; color: #475569;">Dipesan pada {{ $booking->created_at->format('d M Y, H:i') }}</div>
-                    <div style="font-size: 0.7rem; color: #94a3b8; margin-top: 0.25rem;">CV. Champion Soccer • Mini Soccer</div>
+                    <div style="font-size: 0.7rem; color: #94a3b8; margin-top: 0.25rem;">CV. SICHAMP • Mini Soccer</div>
                 </div>
             </div>
         </div>

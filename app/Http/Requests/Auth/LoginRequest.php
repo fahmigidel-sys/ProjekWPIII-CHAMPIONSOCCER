@@ -30,6 +30,11 @@ class LoginRequest extends FormRequest
         return [
             'email' => ['required', 'string', 'email'],
             'password' => ['required', 'string'],
+            'captcha' => ['required', 'numeric', function ($attribute, $value, $fail) {
+                if ((int)$value !== session('captcha_sum')) {
+                    $fail('Captcha tidak sesuai, silakan coba lagi.');
+                }
+            }],
         ];
     }
 

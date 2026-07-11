@@ -10,7 +10,7 @@ class Booking extends Model
     protected $fillable = [
         'user_id', 'field_id', 'start_time', 'end_time',
         'total_price', 'status', 'payment_method', 'payment_status',
-        'expires_at', 'payment_code',
+        'expires_at', 'payment_code', 'midtrans_order_id', 'midtrans_token',
     ];
 
     protected $casts = [

@@ -151,7 +151,7 @@ class BookingController extends Controller
             if (!empty($selectedEquipment)) $booking->equipment()->attach($selectedEquipment);
             $user->payFromBalance($totalPrice, $booking);
 
-            return redirect()->route('booking.confirmation', $booking->id);
+            return redirect()->route('booking.confirmation', ['code' => $booking->payment_code]);
         }
 
         // Online (Midtrans): buat booking pending, redirect ke payment
@@ -165,35 +165,64 @@ class BookingController extends Controller
         ]);
         if (!empty($selectedEquipment)) $booking->equipment()->attach($selectedEquipment);
 
-        return redirect()->route('booking.pay', $booking->id);
+        return redirect()->route('booking.pay', ['code' => $booking->payment_code]);
     }
 
-    public function confirmation(Booking $booking)
+    public function confirmation(Request $request, $code)
     {
-        if ($booking->user_id !== auth()->id()) {
-            abort(403);
+        $booking = Booking::where('payment_code', $code)->firstOrFail();
+        if ((int)$booking->user_id !== (int)auth()->id()) {
+            return redirect()->route('dashboard')->with('error', 'Akses tidak diizinkan.');
         }
-
         $booking->load('field', 'equipment');
         return view('booking.confirmation', compact('booking'));
     }
 
-    public function history()
+    public function history(Request $request)
     {
-        $bookings = Booking::with('field', 'equipment')
+        // Auto-cancel booking pending yang sudah melewati expires_at
+        Booking::where('user_id', auth()->id())
+            ->where('payment_status', 'pending')
+            ->whereNotNull('expires_at')
+            ->where('expires_at', '<', now())
+            ->update([
+                'payment_status' => 'expired',
+                'status'         => 'cancelled',
+            ]);
+
+        $query = Booking::with('field', 'equipment')
             ->where('user_id', auth()->id())
-            ->orderBy('created_at', 'desc')
-            ->get();
+            ->orderBy('created_at', 'desc');
 
-        return view('booking.history', compact('bookings'));
-    }
+        $status = $request->query('status');
 
-    public function detail(Booking $booking)
-    {
-        if ($booking->user_id !== auth()->id()) {
-            abort(403);
+        if ($status === 'pending') {
+            // Hanya tampilkan pending yang belum expired
+            $query->where('payment_status', 'pending')
+                  ->where(function ($q) {
+                      $q->whereNull('expires_at')
+                        ->orWhere('expires_at', '>', now());
+                  });
+        } elseif ($status === 'paid') {
+            $query->where('payment_status', 'paid');
+        } elseif ($status === 'cancelled') {
+            $query->where(function ($q) {
+                $q->where('status', 'cancelled')
+                  ->orWhereIn('payment_status', ['expired', 'refunded', 'cancelled']);
+            });
         }
 
+        $bookings = $query->get();
+
+        return view('booking.history', compact('bookings', 'status'));
+    }
+
+    public function detail(Request $request, $code)
+    {
+        $booking = Booking::where('payment_code', $code)->firstOrFail();
+        if ((int)$booking->user_id !== (int)auth()->id()) {
+            return redirect()->route('dashboard')->with('error', 'Akses tidak diizinkan.');
+        }
         $booking->load('field', 'user', 'equipment');
         return view('booking.detail', compact('booking'));
     }
@@ -206,18 +235,18 @@ class BookingController extends Controller
 
         // Monthly Income
         $monthlyIncome = Booking::where('payment_status', 'paid')
-            ->selectRaw('strftime("%Y-%m", created_at) as month, SUM(total_price) as income')
+            ->selectRaw('DATE_FORMAT(created_at, "%Y-%m") as month, SUM(total_price) as income')
             ->groupBy('month')
             ->orderBy('month', 'desc')
             ->get();
 
         // Current month revenue
         $currentMonthRevenue = Booking::where('payment_status', 'paid')
-            ->whereRaw('strftime("%Y-%m", created_at) = ?', [date('Y-m')])
+            ->whereRaw('DATE_FORMAT(created_at, "%Y-%m") = ?', [date('Y-m')])
             ->sum('total_price');
 
         // Pending count
-        $pendingCount = Booking::where('payment_status', '!=', 'paid')->count();
+        $pendingCount = Booking::whereIn('payment_status', ['pending', 'unpaid'])->count();
 
         return view('admin.reports', compact('bookings', 'totalRevenue', 'totalBookings', 'monthlyIncome', 'currentMonthRevenue', 'pendingCount'));
     }
@@ -232,11 +261,12 @@ class BookingController extends Controller
         return redirect()->route('admin.reports')->with('success', 'Pembayaran untuk booking #BKG-' . str_pad($booking->id, 4, '0', STR_PAD_LEFT) . ' berhasil dikonfirmasi!');
     }
 
-    public function monthlyDetail($month)
+    public function monthlyDetail(Request $request)
     {
+        $month = $request->query('month', now()->format('Y-m'));
         $bookings = Booking::with('user', 'field', 'equipment')
             ->where('payment_status', 'paid')
-            ->whereRaw('strftime("%Y-%m", created_at) = ?', [$month])
+            ->whereRaw('DATE_FORMAT(created_at, "%Y-%m") = ?', [$month])
             ->orderBy('created_at', 'desc')
             ->get();
 
@@ -244,5 +274,53 @@ class BookingController extends Controller
         $monthLabel = Carbon::parse($month . '-01')->translatedFormat('F Y');
 
         return view('admin.reports-monthly', compact('bookings', 'totalIncome', 'month', 'monthLabel'));
+    }
+
+    // ─────────────────────────────────────────────────────
+    // USER: Batalkan booking (maks 3 hari sebelum main)
+    // ─────────────────────────────────────────────────────
+    public function cancel(Request $request)
+    {
+        $booking = Booking::findOrFail($request->input('booking_id'));
+        if ((int)$booking->user_id !== (int)auth()->id()) {
+            return redirect()->route('dashboard')->with('error', 'Akses tidak diizinkan.');
+        }
+
+        // Hanya booking yang sudah paid yang bisa dibatalkan
+        if ($booking->payment_status !== 'paid') {
+            return back()->with('error', 'Hanya booking yang sudah dibayar yang dapat dibatalkan.');
+        }
+
+        // Sudah dibatalkan sebelumnya
+        if ($booking->status === 'cancelled') {
+            return back()->with('error', 'Booking ini sudah dibatalkan.');
+        }
+
+        // Cek syarat: minimal 3 hari sebelum tanggal main
+        $daysUntilPlay = now()->startOfDay()->diffInDays(Carbon::parse($booking->start_time)->startOfDay(), false);
+        if ($daysUntilPlay < 3) {
+            return back()->with('error', 'Pembatalan hanya bisa dilakukan minimal 3 hari sebelum tanggal main. Sisa waktu: ' . max(0, $daysUntilPlay) . ' hari.');
+        }
+
+        // Refund ke e-wallet user
+        $refundDesc = 'Refund pembatalan booking #BKG-' . str_pad($booking->id, 4, '0', STR_PAD_LEFT)
+            . ' — ' . $booking->field->name
+            . ' ' . Carbon::parse($booking->start_time)->format('d M Y');
+
+        $booking->user->topUp((float) $booking->total_price, $refundDesc);
+
+        // Kembalikan stok equipment
+        foreach ($booking->equipment as $eq) {
+            $eq->increment('stock', $eq->pivot->quantity);
+        }
+
+        // Update status booking
+        $booking->update([
+            'status'         => 'cancelled',
+            'payment_status' => 'refunded',
+        ]);
+
+        return redirect()->route('booking.history')
+            ->with('success', 'Booking berhasil dibatalkan. Refund sebesar Rp ' . number_format($booking->total_price, 0, ',', '.') . ' telah dikreditkan ke E-Wallet Anda.');
     }
 }

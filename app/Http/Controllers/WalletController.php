@@ -51,8 +51,9 @@ class WalletController extends Controller
             'note'    => null, // akan diisi Midtrans order_id nanti
         ]);
 
-        // Langsung arahkan ke halaman pembayaran Midtrans
-        return redirect()->route('wallet.pay', $topup->id);
+        // Simpan ID ke session lalu arahkan ke halaman pembayaran
+        session(['topup_pending_id' => $topup->id]);
+        return redirect()->route('wallet.pay');
     }
 
     // ============================

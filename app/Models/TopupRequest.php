@@ -8,7 +8,7 @@ class TopupRequest extends Model
 {
     protected $fillable = [
         'user_id', 'amount', 'status', 'note', 'admin_note',
-        'approved_by', 'processed_at',
+        'approved_by', 'processed_at', 'midtrans_order_id', 'midtrans_token',
     ];
 
     protected $casts = [

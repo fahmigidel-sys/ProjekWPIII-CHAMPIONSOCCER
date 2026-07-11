@@ -60,18 +60,20 @@
                                 <td style="padding: 0.6rem 0.5rem; text-align: center;">
                                     @if($booking->payment_status === 'paid')
                                         <span class="badge badge-green">Lunas</span>
+                                    @elseif(in_array($booking->payment_status, ['cancelled', 'expired', 'refunded']) || $booking->status === 'cancelled')
+                                        <span class="badge badge-red">Gagal / Batal</span>
                                     @else
                                         <span class="badge badge-yellow">Pending</span>
                                     @endif
                                 </td>
                                 <td style="padding: 0.6rem 0.5rem; text-align: center;">
-                                    @if($booking->payment_status !== 'paid')
+                                    @if($booking->payment_status === 'paid' || in_array($booking->payment_status, ['cancelled', 'expired', 'refunded']) || $booking->status === 'cancelled')
+                                        <span style="font-size: 0.65rem; color: #94a3b8;">—</span>
+                                    @else
                                         <form action="{{ route('admin.booking.markPaid', $booking->id) }}" method="POST" style="display:inline;">
                                             @csrf
                                             <button type="submit" style="background: #059669; color: #0f172a; border: none; padding: 0.3rem 0.7rem; border-radius: 6px; font-size: 0.7rem; font-weight: 700; cursor: pointer; font-family: 'Outfit', sans-serif; transition: background 0.2s;" onmouseover="this.style.background='#047857'" onmouseout="this.style.background='#059669'">Selesaikan</button>
                                         </form>
-                                    @else
-                                        <span style="font-size: 0.65rem; color: #94a3b8;">—</span>
                                     @endif
                                 </td>
                             </tr>
@@ -87,7 +89,7 @@
                 <h3 style="font-weight: 700; color: #0f172a; margin-bottom: 1rem; font-size: 0.95rem;">Pendapatan Bulanan</h3>
                 <div style="display: flex; flex-direction: column; gap: 0.5rem;">
                     @foreach($monthlyIncome as $mi)
-                        <a href="{{ route('admin.reports.monthly', $mi->month) }}" style="display: flex; justify-content: space-between; align-items: center; padding: 0.65rem; background: rgba(16,185,129,0.03); border-radius: 8px; border-left: 3px solid #059669; text-decoration: none; transition: all 0.2s;" onmouseover="this.style.background='rgba(5,150,105,0.06)'" onmouseout="this.style.background='rgba(16,185,129,0.03)'">
+                        <a href="{{ route('admin.reports.monthly', ['month' => $mi->month]) }}" style="display: flex; justify-content: space-between; align-items: center; padding: 0.65rem; background: rgba(16,185,129,0.03); border-radius: 8px; border-left: 3px solid #059669; text-decoration: none; transition: all 0.2s;" onmouseover="this.style.background='rgba(5,150,105,0.06)'" onmouseout="this.style.background='rgba(16,185,129,0.03)'">
                             <div>
                                 <div style="font-weight: 600; color: #0f172a; font-size: 0.8rem;">{{ \Carbon\Carbon::parse($mi->month)->format('F Y') }}</div>
                                 <div style="font-size: 0.65rem; color: #94a3b8;">Klik untuk detail →</div>

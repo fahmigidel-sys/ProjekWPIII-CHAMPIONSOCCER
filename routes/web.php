@@ -7,10 +7,16 @@ use App\Http\Controllers\EquipmentController;
 use App\Http\Controllers\BannerController;
 use App\Http\Controllers\WalletController;
 use App\Http\Controllers\MidtransController;
+use App\Http\Controllers\Auth\GoogleAuthController;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Http\Request;
 
 Route::get('/', function () { return view('welcome'); });
+
+// ── Google OAuth ───────────────────────────────────────────────────────
+Route::get('/auth/google',          [GoogleAuthController::class, 'redirect'])->name('google.redirect');
+Route::get('/auth/google/callback', [GoogleAuthController::class, 'callback'])->name('google.callback');
+
 
 // ── Dashboard ──────────────────────────────────────────────────────────
 Route::get('/dashboard', function () {
@@ -54,14 +60,11 @@ Route::get('/dashboard', function () {
         $topFields = \App\Models\Field::withCount('bookings')
             ->orderByDesc('bookings_count')->take(5)->get();
 
-        // Pending topup requests
-        $pendingTopups = \App\Models\TopupRequest::where('status','pending')
-            ->with('user')->orderBy('created_at','asc')->get();
 
         return view('dashboard', compact(
             'totalBookings','totalRevenue','pendingCount','totalUsers',
             'totalFields','totalEquipment','todayRevenue','todayBookings',
-            'chartData','paymentDist','statusDist','topFields','pendingTopups'
+            'chartData','paymentDist','statusDist','topFields'
         ));
     }
 
@@ -77,15 +80,16 @@ Route::get('/dashboard', function () {
 // ── User routes ────────────────────────────────────────────────────────
 Route::middleware('auth')->group(function () {
     // Booking
-    Route::get('/booking',                              [BookingController::class, 'index'])->name('booking.index');
-    Route::post('/booking',                             [BookingController::class, 'store'])->name('booking.store');
-    Route::get('/booking/{booking}/confirmation',       [BookingController::class, 'confirmation'])->name('booking.confirmation');
-    Route::get('/booking/{booking}/pay',                [MidtransController::class, 'bookingPay'])->name('booking.pay');
-    Route::get('/booking/{booking}/pay-success',        [MidtransController::class, 'bookingPaySuccess'])->name('booking.paySuccess');
-    Route::get('/booking/{booking}/detail',             [BookingController::class, 'detail'])->name('booking.detail');
-    Route::get('/jadwal',                               [BookingController::class, 'schedule'])->name('booking.schedule');
-    Route::get('/harga',                                [BookingController::class, 'priceList'])->name('booking.pricelist');
-    Route::get('/riwayat',                              [BookingController::class, 'history'])->name('booking.history');
+    Route::get('/booking',                 [BookingController::class, 'index'])->name('booking.index');
+    Route::post('/booking',                [BookingController::class, 'store'])->name('booking.store');
+    Route::get('/konfirmasi/{code}',          [BookingController::class, 'confirmation'])->name('booking.confirmation');
+    Route::get('/lanjut/{code}',               [MidtransController::class, 'bookingPay'])->name('booking.pay');
+    Route::get('/lanjut-sukses/{code}',        [MidtransController::class, 'bookingPaySuccess'])->name('booking.paySuccess');
+    Route::get('/detail-booking/{code}',       [BookingController::class, 'detail'])->name('booking.detail');
+    Route::get('/jadwal',                       [BookingController::class, 'schedule'])->name('booking.schedule');
+    Route::get('/harga',                        [BookingController::class, 'priceList'])->name('booking.pricelist');
+    Route::get('/riwayat',                      [BookingController::class, 'history'])->name('booking.history');
+    Route::post('/batal-booking',               [BookingController::class, 'cancel'])->name('booking.cancel');
 
     // Profil
     Route::get('/profil',           [ProfileController::class, 'edit'])->name('profile.edit');
@@ -95,15 +99,16 @@ Route::middleware('auth')->group(function () {
     Route::delete('/profil/foto',   [ProfileController::class, 'removePhoto'])->name('profile.removePhoto');
 
     // E-Wallet
-    Route::get('/wallet',                   [WalletController::class, 'index'])->name('wallet.index');
-    Route::get('/wallet/topup',             [WalletController::class, 'topupForm'])->name('wallet.topup');
-    Route::post('/wallet/topup',            [WalletController::class, 'topup'])->name('wallet.topupPost');
-    Route::get('/wallet/pay/{topup}',       [MidtransController::class, 'topupPay'])->name('wallet.pay');
-    Route::get('/wallet/success/{topup}',   [MidtransController::class, 'topupSuccess'])->name('wallet.success');
+    Route::get('/wallet',              [WalletController::class, 'index'])->name('wallet.index');
+    Route::get('/wallet/topup',        [WalletController::class, 'topupForm'])->name('wallet.topup');
+    Route::post('/wallet/topup',       [WalletController::class, 'topup'])->name('wallet.topupPost');
+    Route::get('/topup-lanjut',        [MidtransController::class, 'topupPay'])->name('wallet.pay');
+    Route::get('/topup-sukses',        [MidtransController::class, 'topupSuccess'])->name('wallet.success');
 });
 
 // ── Midtrans Webhook (no CSRF) ─────────────────────────────────────────
 Route::post('/midtrans/webhook', [MidtransController::class, 'webhook'])->name('midtrans.webhook');
+Route::get('/midtrans/embed/{token}', [MidtransController::class, 'embedProxy'])->name('midtrans.embedProxy');
 
 // ── Admin routes ───────────────────────────────────────────────────────
 Route::middleware(['auth','admin'])->prefix('admin')->name('admin.')->group(function () {
@@ -111,13 +116,9 @@ Route::middleware(['auth','admin'])->prefix('admin')->name('admin.')->group(func
     Route::resource('equipment', EquipmentController::class);
     Route::resource('banners',   BannerController::class);
     Route::get('/reports',                          [BookingController::class, 'reports'])->name('reports');
-    Route::get('/reports/monthly/{month}',          [BookingController::class, 'monthlyDetail'])->name('reports.monthly');
+    Route::get('/reports/monthly',                [BookingController::class, 'monthlyDetail'])->name('reports.monthly');
     Route::post('/booking/{booking}/mark-paid',     [BookingController::class, 'markPaid'])->name('booking.markPaid');
-    // Wallet Admin
-    Route::get('/wallet',                           [WalletController::class, 'adminIndex'])->name('wallet.index');
-    Route::post('/wallet/topup',                    [WalletController::class, 'adminTopup'])->name('wallet.topup');
-    Route::post('/wallet/topup/{topup}/approve',    [WalletController::class, 'adminApprove'])->name('wallet.approve');
-    Route::post('/wallet/topup/{topup}/reject',     [WalletController::class, 'adminReject'])->name('wallet.reject');
+    // Admin wallet routes removed — payment fully automated via Midtrans
 });
 
 require __DIR__.'/auth.php';

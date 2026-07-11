@@ -14,6 +14,7 @@ class User extends Authenticatable
     protected $fillable = [
         'name', 'email', 'password', 'role',
         'profile_photo', 'phone', 'balance',
+        'google_id', 'google_avatar',
     ];
 
     protected $hidden = ['password', 'remember_token'];

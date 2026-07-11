@@ -54,58 +54,47 @@
                 @endif
             </div>
 
-            {{-- Payment Instructions --}}
+            {{-- Payment Status --}}
             <div class="card card-lg fade-up fade-up-2" style="margin-bottom: 1.5rem;">
                 <h3 style="font-weight: 700; color: #0f172a; font-size: 1rem; margin-bottom: 1rem; display: flex; align-items: center; gap: 0.5rem;">
-                    @if($booking->payment_method === 'transfer')
-                        🏦 Instruksi Transfer
-                    @else
-                        💵 Pembayaran di Tempat
-                    @endif
+                    💳 Status Pembayaran
                 </h3>
 
-                @if($booking->payment_method === 'transfer')
-                    <div style="background: rgba(96,165,250,0.06); border: 1px solid rgba(96,165,250,0.15); border-radius: 12px; padding: 1.25rem; margin-bottom: 1rem;">
-                        <div style="font-size: 0.8rem; color: #64748b; margin-bottom: 0.5rem;">Transfer ke rekening:</div>
-                        <div style="display: flex; flex-direction: column; gap: 0.5rem;">
-                            <div style="display: flex; justify-content: space-between; align-items: center; padding: 0.75rem; background: rgba(16,185,129,0.03); border-radius: 8px;">
-                                <div>
-                                    <div style="font-size: 0.75rem; color: #64748b;">Bank BCA</div>
-                                    <div style="font-weight: 700; color: #0f172a; font-size: 1.1rem; font-family: monospace;">1234 5678 90</div>
-                                </div>
-                                <div style="font-size: 0.8rem; color: #94a3b8;">a.n Champion Soccer</div>
-                            </div>
-                            <div style="display: flex; justify-content: space-between; align-items: center; padding: 0.75rem; background: rgba(16,185,129,0.03); border-radius: 8px;">
-                                <div>
-                                    <div style="font-size: 0.75rem; color: #64748b;">Bank Mandiri</div>
-                                    <div style="font-weight: 700; color: #0f172a; font-size: 1.1rem; font-family: monospace;">0987 6543 21</div>
-                                </div>
-                                <div style="font-size: 0.8rem; color: #94a3b8;">a.n Champion Soccer</div>
+                @if($booking->payment_status === 'paid')
+                    <div style="background: rgba(16,185,129,0.06); border: 1px solid rgba(16,185,129,0.15); border-radius: 12px; padding: 1.25rem;">
+                        <div style="display: flex; align-items: center; gap: 0.75rem;">
+                            <div style="width: 44px; height: 44px; background: rgba(16,185,129,0.1); border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 1.3rem;">✅</div>
+                            <div>
+                                <div style="font-weight: 700; color: #059669; font-size: 0.95rem;">Pembayaran Berhasil</div>
+                                <div style="font-size: 0.82rem; color: #64748b; margin-top: 0.15rem;">Booking Anda telah terkonfirmasi. Selamat bermain!</div>
                             </div>
                         </div>
                     </div>
-                    <div style="display: flex; align-items: flex-start; gap: 0.6rem; padding: 0.75rem; background: rgba(250,204,21,0.06); border: 1px solid rgba(250,204,21,0.15); border-radius: 10px;">
-                        <span style="font-size: 1rem;">⚠️</span>
-                        <div style="font-size: 0.8rem; color: #94a3b8;">
-                            Transfer sejumlah <strong style="color: #f59e0b;">Rp {{ number_format($booking->total_price, 0, ',', '.') }}</strong> 
-                            sebelum jadwal dimulai. Konfirmasi akan dilakukan oleh admin setelah pembayaran diverifikasi.
+                @elseif($booking->payment_status === 'expired')
+                    <div style="background: rgba(220,38,38,0.04); border: 1px solid rgba(220,38,38,0.12); border-radius: 12px; padding: 1.25rem;">
+                        <div style="display: flex; align-items: center; gap: 0.75rem;">
+                            <div style="width: 44px; height: 44px; background: rgba(220,38,38,0.06); border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 1.3rem;">❌</div>
+                            <div>
+                                <div style="font-weight: 700; color: #dc2626; font-size: 0.95rem;">Pembayaran Kedaluwarsa</div>
+                                <div style="font-size: 0.82rem; color: #64748b; margin-top: 0.15rem;">Waktu pembayaran telah habis. Silakan buat booking baru.</div>
+                            </div>
                         </div>
                     </div>
                 @else
-                    <div style="background: rgba(16,185,129,0.06); border: 1px solid rgba(16,185,129,0.15); border-radius: 12px; padding: 1.25rem;">
-                        <div style="display: flex; align-items: flex-start; gap: 0.75rem;">
-                            <span style="font-size: 1.5rem;">🧾</span>
+                    <div style="background: rgba(245,158,11,0.04); border: 1px solid rgba(245,158,11,0.12); border-radius: 12px; padding: 1.25rem; margin-bottom: 1rem;">
+                        <div style="display: flex; align-items: center; gap: 0.75rem;">
+                            <div style="width: 44px; height: 44px; background: rgba(245,158,11,0.08); border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 1.3rem;">⏳</div>
                             <div>
-                                <div style="font-weight: 600; color: #0f172a; margin-bottom: 0.3rem;">Bayar langsung di lokasi</div>
-                                <div style="font-size: 0.85rem; color: #94a3b8; line-height: 1.5;">
-                                    Tunjukkan kode booking <strong style="color: #10b981;">#BKG-{{ str_pad($booking->id, 4, '0', STR_PAD_LEFT) }}</strong> 
-                                    ke kasir Champion Soccer. Pembayaran tunai sebesar 
-                                    <strong style="color: #0f172a;">Rp {{ number_format($booking->total_price, 0, ',', '.') }}</strong> 
-                                    dilakukan saat Anda datang ke lapangan.
-                                </div>
+                                <div style="font-weight: 700; color: #92400e; font-size: 0.95rem;">Menunggu Pembayaran</div>
+                                <div style="font-size: 0.82rem; color: #64748b; margin-top: 0.15rem;">Segera selesaikan pembayaran sebelum batas waktu habis.</div>
                             </div>
                         </div>
                     </div>
+                    @if($booking->payment_method === 'online')
+                        <a href="{{ route('booking.pay', ['code' => $booking->payment_code]) }}" class="btn-primary" style="width: 100%; text-align: center; padding: 0.85rem;">
+                            Bayar Sekarang →
+                        </a>
+                    @endif
                 @endif
             </div>
 
